@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { watched } from 'chokidar'
+import { watched } from '../src/main/services/library/tree-watcher'
 import {
   startLibrary, stopLibrary, requestSync, internalHandle, editMedia,
   addScriptVersion, findWantedMatches, runLibraryTask, updateScriptVersion, deleteScriptVersion
@@ -140,7 +140,6 @@ try {
   await setScriptFolders(libraryId, [external, external])
   assert.deepEqual((await LibraryStateFile.load(root)).scriptFolders, [external])
   assert.ok(watched.at(-1).paths.includes(external))
-  assert.equal(watched.at(-1).options.followSymlinks, false)
   await requestSync(libraryId)
   assert.equal((await meta('videos/External.mp4')).scriptVersions.length, 0)
   preview = await previewScriptMatches(libraryId)

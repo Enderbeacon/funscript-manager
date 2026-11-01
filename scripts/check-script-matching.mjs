@@ -11,9 +11,6 @@ const settings = resolve('src/shared/schemas/app-config.ts').replaceAll('\\', '/
 const sqliteModule = pathToFileURL(require.resolve('better-sqlite3')).href
 const mocks = new Map([
   ['electron', `import { unlink } from 'node:fs/promises'; export const shell = { trashItem: unlink }`],
-  ['chokidar', `export const watched = []; export default { watch(paths, options) {
-    const handlers = {}; watched.push({ paths, options, handlers }); return { on(event, fn) { handlers[event] = fn; return this }, async close() {} }
-  } }`],
   ['node:fs/promises', `export * from 'node:fs/promises'; import * as fs from 'node:fs/promises';
     export const ioFaults = new Map(); export const ioCalls = []; export const ioGates = new Map();
     function check(operation, path) { const key = String(path); ioCalls.push({ operation, path: key });
@@ -43,6 +40,9 @@ const mocks = new Map([
   ['src/main/services/thumbnails/thumbnail-service', `export const getThumbnailDataUrl = async () => null;`],
   ['src/main/services/taxonomy/taxonomy-service', `export const normaliseNames = async (_, names) => [...new Set(names)];
     export const canonicalNames = normaliseNames;`],
+  ['src/main/services/library/tree-watcher', `export const watched = []; export function watchTrees(roots, onChange) {
+    watched.push({ paths: roots.map((root) => root.path), roots, onChange }); return { async close() {} }
+  }`],
   ['src/main/services/library/probe', `export const probeCalls = []; export const probeMedia = async (path) => {
     probeCalls.push(path); return path.endsWith('Unprobeable.mp4') ? null : { durationMs: 1000 };
   };`],

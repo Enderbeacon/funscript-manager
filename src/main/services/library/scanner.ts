@@ -22,7 +22,7 @@ import { loadOrCreateLibraryJson } from './library-json'
 import { buildNewSidecar, isSidecarFile, mediaPathForSidecar, type SidecarReadResult } from './sidecar'
 import { isOutsideMirror, type SidecarStore } from './sidecar-store'
 import { assertLibraryAvailable, readDirectory } from './directory-reader'
-import { sidecarStamp, type LibraryScanCache } from '../db/scan-cache'
+import { sidecarStamp, type DirectoryEntry, type LibraryScanCache } from '../db/scan-cache'
 
 /**
  * Startup sync:
@@ -75,6 +75,12 @@ export interface SyncSummary {
 }
 
 const FINGERPRINT_CONCURRENCY = 8
+/**
+ * Folder reads in flight at once. A hard disk serves reads queued together in
+ * fewer seeks than the same reads one after another; past four they only wait
+ * in line, since Node runs at most four file operations at a time.
+ */
+const DIRECTORY_CONCURRENCY = 4
 
 interface WalkResult {
   /** rel media path → absolute path */
@@ -94,6 +100,54 @@ interface WalkResult {
 
 function toRel(root: string, absPath: string): string {
   return relative(root, absPath).split(sep).join('/')
+}
+
+/**
+ * The listing of `root` and of every folder below it that `enters` accepts,
+ * read DIRECTORY_CONCURRENCY at a time. The first folder that cannot be read
+ * fails the whole listing, once the reads already started have finished.
+ */
+async function listTree(
+  root: string,
+  cache: LibraryScanCache,
+  enters: (dir: string, name: string) => boolean,
+  optionalRoot = false
+): Promise<Map<string, DirectoryEntry[]>> {
+  const listings = new Map<string, DirectoryEntry[]>()
+  const queue = [root]
+  let active = 0
+  let failed = false
+  let failure: unknown
+  await new Promise<void>((resolve, reject) => {
+    const pump = (): void => {
+      if (failed || queue.length === 0) {
+        if (active > 0) return
+        if (failed) reject(failure)
+        else resolve()
+        return
+      }
+      while (active < DIRECTORY_CONCURRENCY && queue.length > 0) {
+        const dir = queue.pop()!
+        active += 1
+        readDirectory(dir, cache, optionalRoot && dir === root)
+          .then((entries) => {
+            listings.set(dir, entries)
+            for (const entry of entries) {
+              if (entry.kind === 'directory' && enters(dir, entry.name)) queue.push(join(dir, entry.name))
+            }
+          }, (error: unknown) => {
+            if (!failed) failure = error
+            failed = true
+          })
+          .finally(() => {
+            active -= 1
+            pump()
+          })
+      }
+    }
+    pump()
+  })
+  return listings
 }
 
 /**
@@ -120,18 +174,23 @@ async function walk(root: string, ignored: IgnoreList, store: SidecarStore, cach
   }
   /** Removed entries' sidecars: moved with the rest, never read. */
   const ignoredRels = new Set<string>()
+  // Hidden entries and the cache dir are invisible to the scanner.
+  const visible = (name: string): boolean => !name.startsWith('.') && name !== LIBRARY_CACHE_DIR
+  // Another library's sidecar folder is its business, not media of ours.
+  const enters = (dir: string, name: string): boolean => visible(name) && !isOutsideMirror(join(dir, name))
+  const listings = await listTree(root, cache, enters)
+  // Folders are read in whatever order the disk answers, and filed in the
+  // order of a plain depth-first walk: two copies of a moved file always meet
+  // its sidecar in the same order.
   const stack = [root]
   while (stack.length > 0) {
     const dir = stack.pop()!
-    const entries = await readDirectory(dir, cache)
+    const entries = listings.get(dir)!
     const names: string[] = []
     for (const entry of entries) {
-      // Hidden entries and the cache dir are invisible to the scanner.
-      if (entry.name.startsWith('.') || entry.name === LIBRARY_CACHE_DIR) continue
+      if (!visible(entry.name)) continue
       if (entry.kind === 'directory') {
-        const sub = join(dir, entry.name)
-        // Another library's sidecar folder is its business, not media of ours.
-        if (!isOutsideMirror(sub)) stack.push(sub)
+        if (enters(dir, entry.name)) stack.push(join(dir, entry.name))
         continue
       }
       if (entry.kind !== 'file') continue
@@ -193,10 +252,11 @@ async function walk(root: string, ignored: IgnoreList, store: SidecarStore, cach
  */
 async function walkMirror(mirror: string, cache: LibraryScanCache): Promise<Map<string, string>> {
   const out = new Map<string, string>()
+  const listings = await listTree(mirror, cache, () => true, true)
   const stack = [mirror]
   while (stack.length > 0) {
     const dir = stack.pop()!
-    const entries = await readDirectory(dir, cache, dir === mirror)
+    const entries = listings.get(dir)!
     for (const entry of entries) {
       const abs = join(dir, entry.name)
       if (entry.kind === 'directory') stack.push(abs)

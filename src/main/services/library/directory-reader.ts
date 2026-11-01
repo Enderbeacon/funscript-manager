@@ -2,7 +2,6 @@ import { opendir, readdir, stat } from 'node:fs/promises'
 import { AppError } from '@shared/errors'
 import type { LibraryScanCache, DirectoryEntry } from '../db/scan-cache'
 
-const MAX_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000
 // FAT/exFAT directory timestamps can have coarse resolution. Snapshots made
 // inside that resolution window are relisted after it has settled.
 const TIMESTAMP_WINDOW_MS = 2000
@@ -17,7 +16,14 @@ export async function assertLibraryAvailable(root: string): Promise<void> {
   }
 }
 
-/** Timestamp-checked listings, with watcher invalidation and a bounded lifetime. */
+/**
+ * Timestamp-checked listings, with watcher invalidation.
+ *
+ * A snapshot is reused for as long as the folder's stamp matches, however old
+ * it is: adding, removing or renaming an entry changes the folder's modified
+ * time, and names and kinds are all a listing holds. Rescan reads every folder
+ * again regardless.
+ */
 export async function readDirectory(
   directory: string, cache?: LibraryScanCache, optional = false
 ): Promise<DirectoryEntry[]> {
@@ -34,7 +40,7 @@ export async function readDirectory(
   const snapshot = cache?.directory(directory)
   const now = Date.now()
   if (snapshot?.stamp === stamp && snapshot.observedAt - info.mtimeMs >= TIMESTAMP_WINDOW_MS &&
-    now >= snapshot.observedAt && now - snapshot.observedAt < MAX_SNAPSHOT_AGE_MS) {
+    now >= snapshot.observedAt) {
     cache!.counters.directoriesReused++
     return snapshot.entries
   }

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { ioFaults, ioCalls, ioGates, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { ioFaults, ioCalls, ioGates, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import Database, { sqliteFaults, pragmas } from 'better-sqlite3'
-import { watched } from 'chokidar'
+import { watched } from '../src/main/services/library/tree-watcher'
 import { LibraryIndexDb, isIndexCorruption } from '../src/main/services/db/index-db'
 import { readDirectory } from '../src/main/services/library/directory-reader'
 import {
@@ -67,7 +67,7 @@ try {
   const changing = join(root, 'folder-1')
   await put(join(changing, 'Added.mp4'))
   const watch = watched.findLast((item) => item.paths.includes(root))
-  watch.handlers.all('add', join(changing, 'Added.mp4'))
+  watch.onChange(join(changing, 'Added.mp4'))
   await requestSync(libraryId, false)
   assert.ok(handle().db.findIdByRelPath('folder-1/Added.mp4'))
   assert.ok(handle().db.scanCache.counters.directoriesReused >= 12)
@@ -129,17 +129,24 @@ try {
 
   await startLibrary(library)
   const cachedDir = join(root, 'folder-4')
-  await settleDirectoryTimes(cachedDir)
+  const monthAgo = Date.now() - 30 * 24 * 60 * 60 * 1000
+  await utimes(cachedDir, new Date(monthAgo - 60_000), new Date(monthAgo - 60_000))
   await requestSync(libraryId, false)
   handle().db.scanCache.flush()
   const direct = new Database(indexPath)
-  direct.prepare('UPDATE scan_directory SET observed_at = ? WHERE path = ?')
-    .run(Date.now() - 25 * 60 * 60 * 1000, cachedDir)
+  direct.prepare('UPDATE scan_directory SET observed_at = ? WHERE path = ?').run(monthAgo, cachedDir)
+  ioCalls.length = 0
+  await requestSync(libraryId, false)
+  assert.ok(!ioCalls.some((call) => call.operation === 'readdir' && call.path === cachedDir))
+  check('an unchanged directory snapshot is reused however old it is')
+
+  await rename(join(cachedDir, 'Clip-4-0.mp4'), join(cachedDir, 'Clip-4-0-renamed.mp4'))
   ioCalls.length = 0
   await requestSync(libraryId, false)
   assert.ok(ioCalls.some((call) => call.operation === 'readdir' && call.path === cachedDir))
+  assert.ok(handle().db.findIdByRelPath('folder-4/Clip-4-0-renamed.mp4'))
   direct.close()
-  check('old directory snapshots expire even without a watcher event')
+  check('a directory changed while nothing watched it is listed again')
 
   const originalList = handle().db.listMedia.bind(handle().db)
   handle().db.listMedia = (...args) => {

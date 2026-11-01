@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { copyFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
-import chokidar, { type FSWatcher } from 'chokidar'
 import {
   DEFAULT_COMPANION_MATCH,
   FUNSCRIPT_EXTENSION,
@@ -64,9 +63,10 @@ import { syncLibrary, type SyncSummary } from './scanner'
 import { compareBinary, compareNocase } from '../db/sql-order'
 import { autoMatchLibraryScripts } from './script-match-service'
 import { assertLibraryAvailable } from './directory-reader'
+import { watchTrees, type TreeWatcher } from './tree-watcher'
 
 /**
- * Per-library lifecycle: index.db handle + startup sync + chokidar watcher.
+ * Per-library lifecycle: index.db handle + startup sync + file watcher.
  *
  * Runtime strategy: watcher events do not patch the index directly; they
  * schedule a debounced re-run of the diff sync (scanner.ts). The diff sync
@@ -93,7 +93,7 @@ interface LibraryHandle {
   state: LibraryStateFile
   /** Where this library's sidecars are read from and written to. */
   store: SidecarStore
-  watcher: FSWatcher | null
+  watcher: TreeWatcher | null
   /** Promise chain serializing syncs per library. */
   syncTail: Promise<void>
   /** Running + queued syncs; capped at 2 (one queued sync sees the latest state). */
@@ -303,29 +303,21 @@ function startWatcher(handle: LibraryHandle): void {
   const root = handle.library.rootPath
   // Mirror folders outside the library are watched too, whole.
   const outside = handle.store.mirrors().filter((dir) => !isWithin(root, dir) && existsSync(dir))
-  const scriptFolders = handle.state.scriptFolders
-  const watcher = chokidar.watch([root, ...outside, ...scriptFolders], {
-    ignored: (path: string) =>
-      outside.some((dir) => isWithin(dir, path)) ? path.endsWith('.tmp')
-        : scriptFolders.some((dir) => isWithin(dir, path))
-          ? basename(path).startsWith('.') || basename(path) === LIBRARY_CACHE_DIR
-          : watchIgnoredFor(root)(path),
-    followSymlinks: false,
-    persistent: true,
-    // The startup sync already covered the initial state.
-    ignoreInitial: true,
-    awaitWriteFinish: {
-      stabilityThreshold: 2000,
-      pollInterval: 100
-    }
-  })
-  watcher.on('all', (event, path) => {
+  const roots = [
+    { path: root, ignored: watchIgnoredFor(root) },
+    ...outside.map((path) => ({ path, ignored: (p: string) => p.endsWith('.tmp') })),
+    ...handle.state.scriptFolders.map((path) => ({
+      path,
+      ignored: (p: string) => basename(p).startsWith('.') || basename(p) === LIBRARY_CACHE_DIR
+    }))
+  ]
+  handle.watcher = watchTrees(roots, (path) => {
+    // The path may be a folder: one that appeared, went away or was renamed
+    // has a listing of its own to drop.
     handle.db.scanCache.invalidateDirectory(dirname(path))
-    if (event === 'addDir' || event === 'unlinkDir') handle.db.scanCache.invalidateDirectory(path)
+    handle.db.scanCache.invalidateDirectory(path)
     scheduleResync(handle)
-  })
-  watcher.on('error', (err) => console.error(`[watcher] ${handle.library.rootPath}:`, err))
-  handle.watcher = watcher
+  }, (err) => console.error(`[watcher] ${handle.library.rootPath}:`, err))
 }
 
 /**
