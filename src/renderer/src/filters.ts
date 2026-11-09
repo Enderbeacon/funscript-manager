@@ -62,7 +62,9 @@ export interface SidebarState {
     multiAxis: boolean
     multiVersion: boolean
     noScript: boolean
+    excludeNoScript: boolean
     wanted: boolean
+    excludeWanted: boolean
     favorite: boolean
   }
 }
@@ -77,7 +79,15 @@ export function emptySidebar(): SidebarState {
     folders: { include: [], exclude: [] },
     duration: { min: '', max: '' },
     rating: null,
-    flags: { multiAxis: false, multiVersion: false, noScript: false, wanted: false, favorite: false }
+    flags: {
+      multiAxis: false,
+      multiVersion: false,
+      noScript: false,
+      excludeNoScript: false,
+      wanted: false,
+      excludeWanted: false,
+      favorite: false
+    }
   }
 }
 
@@ -299,7 +309,9 @@ export function toFilterNode(state: SidebarState, advanced: FilterNode | null): 
   if (state.flags.multiAxis) children.push({ kind: 'rule', field: 'multiAxis', op: 'is', value: true })
   if (state.flags.multiVersion) children.push({ kind: 'rule', field: 'scriptCount', op: 'gt', value: 1 })
   if (state.flags.noScript) children.push({ kind: 'rule', field: 'scriptCount', op: 'lt', value: 1 })
+  if (state.flags.excludeNoScript) children.push({ kind: 'rule', field: 'scriptCount', op: 'gt', value: 0 })
   if (state.flags.wanted) children.push({ kind: 'rule', field: 'wanted', op: 'is', value: true })
+  if (state.flags.excludeWanted) children.push({ kind: 'rule', field: 'wanted', op: 'is', value: false })
   if (state.flags.favorite) children.push({ kind: 'rule', field: 'favorite', op: 'is', value: true })
 
   if (advanced) children.push(advanced)
@@ -381,7 +393,12 @@ export function describePills(
     pills.push({ id: 'rating', kind: 'rating', label: label('media.filter.ratingAtLeast', { n: state.rating }), negated: false })
   }
   for (const [flag, on] of Object.entries(state.flags)) {
-    if (on) pills.push({ id: `flag:${flag}`, kind: 'flag', label: label(`media.filter.flag.${flag}`), negated: false })
+    if (on) pills.push({
+      id: `flag:${flag}`,
+      kind: 'flag',
+      label: label(`media.filter.flag.${flag}`),
+      negated: flag === 'excludeNoScript' || flag === 'excludeWanted'
+    })
   }
   if (advanced) {
     pills.push({

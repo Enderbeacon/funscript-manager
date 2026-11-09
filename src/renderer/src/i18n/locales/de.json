@@ -605,7 +605,9 @@
         "multiAxis": "Mehrachsig",
         "multiVersion": "Mehrere Versionen",
         "noScript": "Kein Skript",
+        "excludeNoScript": "Ohne Skript ausblenden",
         "wanted": "Datei ausstehend",
+        "excludeWanted": "Ohne Video ausblenden",
         "favorite": "Favoriten"
       },
       "expandAll": "Alle ausklappen",

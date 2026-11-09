@@ -87,7 +87,9 @@
         "multiAxis": "多轴",
         "multiVersion": "多版本",
         "noScript": "尚无脚本",
+        "excludeNoScript": "排除无脚本",
         "wanted": "缺文件",
+        "excludeWanted": "排除无视频",
         "favorite": "喜欢"
       },
       "expandAll": "全部展开",

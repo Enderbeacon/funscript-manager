@@ -89,7 +89,9 @@
         "multiAxis": "Multi-axis",
         "multiVersion": "Several versions",
         "noScript": "No script yet",
+        "excludeNoScript": "Exclude no script",
         "wanted": "Awaiting file",
+        "excludeWanted": "Exclude no video",
         "favorite": "Favourites"
       },
       "expandAll": "Expand all",

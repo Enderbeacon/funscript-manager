@@ -605,7 +605,9 @@
         "multiAxis": "Multi-axes",
         "multiVersion": "Plusieurs versions",
         "noScript": "Aucun script",
+        "excludeNoScript": "Exclure sans script",
         "wanted": "Fichier attendu",
+        "excludeWanted": "Exclure sans vidéo",
         "favorite": "Favoris"
       },
       "expandAll": "Tout déplier",

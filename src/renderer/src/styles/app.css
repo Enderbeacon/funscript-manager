@@ -5246,6 +5246,11 @@ input.bare::placeholder { color: var(--text-tertiary); }
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
 }
+.vchip.exclude.on {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
 /* Pinned tags: one tap filters by the tag, the way its sidebar row does. */
 .ptags-icon { flex: none; color: var(--text-tertiary); margin-right: 0.1rem; }
 .vchip.fav.on {

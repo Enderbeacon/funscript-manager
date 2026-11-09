@@ -53,7 +53,13 @@ const PAGE_SIZE = 200
  * of a file. They ride the top bar as chips; the sidebar keeps the ones that
  * really are properties of the scripts.
  */
-const VIEW_FLAGS = ['favorite', 'wanted', 'noScript'] as const
+const VIEW_FLAGS = ['favorite', 'wanted', 'noScript', 'excludeNoScript', 'excludeWanted'] as const
+const OPPOSITE_VIEW_FLAGS: Partial<Record<(typeof VIEW_FLAGS)[number], (typeof VIEW_FLAGS)[number]>> = {
+  wanted: 'excludeWanted',
+  excludeWanted: 'wanted',
+  noScript: 'excludeNoScript',
+  excludeNoScript: 'noScript'
+}
 
 /**
  * Virtuoso measures each row's own box, and a margin is not part of it — the
@@ -1082,7 +1088,14 @@ export default function MediaPage({
           onClick={() =>
             setSidebar((cur) => ({
               ...cur,
-              flags: { ...cur.flags, favorite: false, wanted: false, noScript: false }
+              flags: {
+                ...cur.flags,
+                favorite: false,
+                wanted: false,
+                noScript: false,
+                excludeNoScript: false,
+                excludeWanted: false
+              }
             }))
           }
         >
@@ -1091,11 +1104,20 @@ export default function MediaPage({
         {VIEW_FLAGS.map((flag) => (
           <button
             key={flag}
-            className={`vchip${flag === 'favorite' ? ' fav' : ''}${sidebar.flags[flag] ? ' on' : ''}`}
+            className={`vchip${flag === 'favorite' ? ' fav' : ''}${flag.startsWith('exclude') ? ' exclude' : ''}${sidebar.flags[flag] ? ' on' : ''}`}
             aria-pressed={sidebar.flags[flag]}
-            onClick={() =>
-              setSidebar((cur) => ({ ...cur, flags: { ...cur.flags, [flag]: !cur.flags[flag] } }))
-            }
+            onClick={() => setSidebar((cur) => {
+              const next = !cur.flags[flag]
+              const opposite = OPPOSITE_VIEW_FLAGS[flag]
+              return {
+                ...cur,
+                flags: {
+                  ...cur.flags,
+                  [flag]: next,
+                  ...(next && opposite ? { [opposite]: false } : {})
+                }
+              }
+            })}
           >
             {flag === 'favorite' && <Heart size={11} fill={sidebar.flags[flag] ? 'currentColor' : 'none'} />}
             {t(`media.filter.flag.${flag}`)}

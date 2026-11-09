@@ -599,7 +599,9 @@
         "multiAxis": "マルチ軸",
         "multiVersion": "複数バージョン",
         "noScript": "スクリプトなし",
+        "excludeNoScript": "スクリプトなしを除外",
         "wanted": "ファイル未取得",
+        "excludeWanted": "動画なしを除外",
         "favorite": "お気に入り"
       },
       "expandAll": "すべて展開",
