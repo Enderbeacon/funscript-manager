@@ -124,8 +124,12 @@ export async function httpDownloadToFile(opts: HttpDownloadOptions): Promise<Htt
   let downloaded = offset
   let windowStart = Date.now()
   let windowBytes = 0
-  const report = (): void => {
-    const elapsed = (Date.now() - windowStart) / 1000
+  let lastReportAt = 0
+  const report = (force = false): void => {
+    const now = Date.now()
+    if (!force && now - lastReportAt < 100) return
+    lastReportAt = now
+    const elapsed = (now - windowStart) / 1000
     const speed = elapsed > 0 ? windowBytes / elapsed : 0
     onProgress({
       bytesDownloaded: downloaded,
@@ -134,7 +138,7 @@ export async function httpDownloadToFile(opts: HttpDownloadOptions): Promise<Htt
       etaSec: totalBytes && speed > 0 ? Math.max(0, (totalBytes - downloaded) / speed) : undefined
     })
     if (elapsed >= 1) {
-      windowStart = Date.now()
+      windowStart = now
       windowBytes = 0
     }
   }
@@ -146,6 +150,7 @@ export async function httpDownloadToFile(opts: HttpDownloadOptions): Promise<Htt
     windowBytes += chunk.length
     report()
   })
+  source.on('end', () => report(true))
 
   // No signal on the write side: an aborted fetch already destroys the source,
   // and letting the sink close normally keeps the partial bytes on disk.

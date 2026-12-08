@@ -214,6 +214,8 @@ function handle(): Database.Database {
   mkdirSync(dirname(dbPath), { recursive: true })
   const opened = new Database(dbPath)
   opened.pragma('journal_mode = WAL')
+  opened.pragma('synchronous = NORMAL')
+  opened.pragma('busy_timeout = 5000')
   const version = opened.pragma('user_version', { simple: true }) as number
   if (version > SCHEMA_VERSION) {
     // A newer app wrote this file; downgrading would silently drop columns.

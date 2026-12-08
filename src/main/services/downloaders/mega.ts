@@ -338,6 +338,7 @@ export const megaPlugin: DownloaderPlugin = {
     let downloaded = offset
     let windowStart = Date.now()
     let windowBytes = 0
+    let lastReportAt = 0
     const pacer = await throttleStage()
 
     await new Promise<void>((resolve, reject) => {
@@ -363,7 +364,10 @@ export const megaPlugin: DownloaderPlugin = {
       stream.on('data', (chunk: Buffer) => {
         downloaded += chunk.length
         windowBytes += chunk.length
-        const elapsed = (Date.now() - windowStart) / 1000
+        const now = Date.now()
+        if (now - lastReportAt < 100) return
+        lastReportAt = now
+        const elapsed = (now - windowStart) / 1000
         const speed = elapsed > 0 ? windowBytes / elapsed : 0
         onProgress({
           bytesDownloaded: downloaded,
@@ -374,7 +378,7 @@ export const megaPlugin: DownloaderPlugin = {
             : {})
         })
         if (elapsed >= 1) {
-          windowStart = Date.now()
+          windowStart = now
           windowBytes = 0
         }
       })
