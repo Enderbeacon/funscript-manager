@@ -70,6 +70,9 @@ async function scriptDirectories(
   return { directories, unreachable }
 }
 
+const YIELD_EVERY = 40
+const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 async function planMatches(libraryId: string, includeExternal: boolean, inventory?: Map<string, string[]>): Promise<MatchPlan> {
   const handle = internalHandle(libraryId)
   const root = handle.library.rootPath
@@ -80,7 +83,9 @@ async function planMatches(libraryId: string, includeExternal: boolean, inventor
   const versionsByMain = new Map<string, { mediaId: string; version: ScriptVersion; missing: boolean }[]>()
   // Missing real entries still own their scripts. A temporary unplug must not
   // transfer a manually assigned version to a different video.
+  let rowCount = 0
   for (const row of handle.db.listIndexed()) {
+    if (++rowCount % YIELD_EVERY === 0) await yieldLoop()
     const mediaAbs = resolve(root, row.filePath)
     const read = await handle.store.read(mediaAbs)
     if (!read.ok) continue
@@ -157,7 +162,9 @@ async function planMatches(libraryId: string, includeExternal: boolean, inventor
   const level = (await getSettings()).library.companionMatch
   const groups: PlannedGroup[] = []
   let unmatched = 0
+  let rankedCount = 0
   for (const source of sources) {
+    if (++rankedCount % YIELD_EVERY === 0) await yieldLoop()
     // A placeholder may overlap a real entry after an interrupted merge. It
     // must not offer that real entry's files to a third video.
     const usedElsewhere = source.sourceId && handle.db.filesOf(source.sourceId).some((file) =>

@@ -133,4 +133,49 @@ export class LibraryScanCache {
     this.scripts.clear()
     this.invalidDirectories.clear()
   }
+
+  /**
+   * Flush scan-cache snapshots in bounded chunks, yielding between transactions
+   * so a large scan does not stall the main event loop with one monolithic write.
+   */
+  async flushAsync(chunkSize = 100): Promise<void> {
+    this.force = false
+    this.loadedSidecars.clear()
+    const invalid = [...this.invalidDirectories]
+    const dirs = [...this.directories.entries()]
+    const sidecars = [...this.sidecars.entries()]
+    const scripts = [...this.scripts.entries()]
+    this.invalidDirectories.clear()
+    this.directories.clear()
+    this.sidecars.clear()
+    this.scripts.clear()
+    if (!invalid.length && !dirs.length && !sidecars.length && !scripts.length) return
+
+    const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+    const dropStmt = this.db.prepare('DELETE FROM scan_directory WHERE path = ?')
+    const dirStmt = this.db.prepare('INSERT OR REPLACE INTO scan_directory VALUES (?, ?, ?, ?)')
+    const sidecarStmt = this.db.prepare('INSERT OR REPLACE INTO scan_sidecar VALUES (?, ?, ?)')
+    const scriptStmt = this.db.prepare('INSERT OR REPLACE INTO scan_script_axes VALUES (?, ?, ?)')
+
+    const runChunked = async <T>(items: T[], write: (item: T) => void): Promise<void> => {
+      for (let i = 0; i < items.length; i += chunkSize) {
+        const end = Math.min(items.length, i + chunkSize)
+        this.db.transaction(() => {
+          for (let j = i; j < end; j++) write(items[j]!)
+        })()
+        if (end < items.length) await yieldLoop()
+      }
+    }
+
+    await runChunked(invalid, (path) => dropStmt.run(path))
+    await runChunked(dirs, ([path, row]) =>
+      dirStmt.run(path, row.stamp, row.observedAt, JSON.stringify(row.entries))
+    )
+    await runChunked(sidecars, ([path, row]) =>
+      sidecarStmt.run(path, row.stamp, JSON.stringify(row.meta))
+    )
+    await runChunked(scripts, ([path, row]) =>
+      scriptStmt.run(path, row.stamp, JSON.stringify(row.axes))
+    )
+  }
 }

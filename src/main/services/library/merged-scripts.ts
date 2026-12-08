@@ -23,7 +23,12 @@ export class MergedScriptDiscovery {
       let pending = this.pending.get(key)
       if (!pending) {
         pending = readFile(path, 'utf8').then((text) => {
-          const axes = Object.keys(parseFunscriptAxes(text)) as FunscriptAxis[]
+          // Only merged scripts (1.1 `axes` or 2.0 `channels`) can carry
+          // secondary tracks; skip full JSON.parse + action sorting for plain
+          // single-axis funscripts during scans.
+          const axes = /"(?:axes|channels)"\s*:/.test(text)
+            ? (Object.keys(parseFunscriptAxes(text)) as FunscriptAxis[])
+            : []
           this.cache?.setScriptAxes(path, stamp, axes)
           return axes
         }).catch(() => null).finally(() => this.pending.delete(key))

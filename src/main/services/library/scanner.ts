@@ -8,7 +8,7 @@ import { AppError } from '@shared/errors'
 import type { RegisteredLibrary } from '@shared/schemas/app-config'
 import type { SyncPhase } from '@shared/schemas/media-index'
 import { MEDIA_META_VERSION, type MediaMeta } from '@shared/schemas/media-meta'
-import type { LibraryIndexDb } from '../db/index-db'
+import type { LibraryIndexDb, SidecarUpsertEntry } from '../db/index-db'
 import { groupCompanions, isMediaFile } from './companion-grouping'
 import { entryFileTimes } from './file-times'
 import { computeFingerprint } from './fingerprint'
@@ -75,6 +75,11 @@ export interface SyncSummary {
 }
 
 const FINGERPRINT_CONCURRENCY = 8
+/** Upserts grouped per SQLite WAL transaction during a scan. */
+const UPSERT_BATCH_SIZE = 25
+/** Yield to the event loop after this many loop iterations to keep IPC responsive. */
+const YIELD_EVERY = 50
+const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 /**
  * Folder reads in flight at once. A hard disk serves reads queued together in
  * fewer seeks than the same reads one after another; past four they only wait
@@ -342,9 +347,16 @@ export async function syncLibrary(
   const sidecarEntries = [...tree.sidecars.entries()]
   const sidecarReads = new Map<string, SidecarReadResult>()
   const sidecarStats = new Map<string, Stats>()
+  const pendingSidecarUpserts: SidecarUpsertEntry[] = []
+  const flushSidecarUpserts = (): void => {
+    if (pendingSidecarUpserts.length === 0) return
+    db.upsertManyFromSidecars(pendingSidecarUpserts)
+    pendingSidecarUpserts.length = 0
+  }
   let processed = 0
   for (const [relPath, sidecarAbs] of sidecarEntries) {
     onProgress?.({ phase: 'sidecars', processed: ++processed, total: sidecarEntries.length })
+    if (processed % YIELD_EVERY === 0) await yieldLoop()
     let mtime: number
     try {
       const info = await stat(sidecarAbs)
@@ -386,7 +398,13 @@ export async function syncLibrary(
       }
     }
     if (!unchanged || axesChanged || (row!.missing && mediaExists)) {
-      db.upsertFromSidecar(read.meta, relPath, mtime, await entryFileTimes(root, relPath, read.meta))
+      pendingSidecarUpserts.push({
+        meta: read.meta,
+        relPath,
+        sidecarMtime: mtime,
+        times: await entryFileTimes(root, relPath, read.meta)
+      })
+      if (pendingSidecarUpserts.length >= UPSERT_BATCH_SIZE) flushSidecarUpserts()
       if (row) summary.updated += 1
       else summary.added += 1
     }
@@ -395,16 +413,29 @@ export async function syncLibrary(
       // Orphan: candidate for move re-association in step 4, else missing.
       const key = `${read.meta.fileFingerprint.size}:${read.meta.fileFingerprint.blake3Head}`
       orphansByFingerprint.set(key, { meta: read.meta, sidecarAbs: tree.sidecars.get(relPath) ?? sidecarAbs, relPath })
-      if (!row?.missing) db.setMissing(read.meta.id, true)
+      if (!row?.missing) {
+        flushSidecarUpserts()
+        db.setMissing(read.meta.id, true)
+      }
     }
   }
+  flushSidecarUpserts()
 
   // Step 4: media files — new sidecars, fingerprint refresh, move detection
   const scriptOwners = db.scriptOwners()
   const mediaEntries = [...tree.mediaFiles.entries()]
+  const pendingMediaUpserts: SidecarUpsertEntry[] = []
+  const queueMediaUpsert = (entry: SidecarUpsertEntry): void => {
+    pendingMediaUpserts.push(entry)
+    if (pendingMediaUpserts.length >= UPSERT_BATCH_SIZE) {
+      db.upsertManyFromSidecars(pendingMediaUpserts)
+      pendingMediaUpserts.length = 0
+    }
+  }
   let mediaProcessed = 0
   const ingestMediaFile = async ([relPath, abs]: [string, string]): Promise<void> => {
     onProgress?.({ phase: 'media', processed: ++mediaProcessed, total: mediaEntries.length })
+    if (mediaProcessed % YIELD_EVERY === 0) await yieldLoop()
     const sidecarAbs = tree.sidecars.get(relPath)
 
     const dirRel = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : ''
@@ -478,12 +509,12 @@ export async function syncLibrary(
       }
       const written = await store.write(abs, meta)
       tree.sidecars.set(relPath, written)
-      db.upsertFromSidecar(
+      queueMediaUpsert({
         meta,
         relPath,
-        Math.floor((await stat(written)).mtimeMs),
-        await entryFileTimes(root, relPath, meta)
-      )
+        sidecarMtime: Math.floor((await stat(written)).mtimeMs),
+        times: await entryFileTimes(root, relPath, meta)
+      })
       summary.updated += 1
       return
     }
@@ -515,12 +546,12 @@ export async function syncLibrary(
       tree.copies.delete(orphan.relPath)
       tree.sidecars.delete(orphan.relPath)
       tree.sidecars.set(relPath, newSidecarAbs)
-      db.upsertFromSidecar(
-        orphan.meta,
+      queueMediaUpsert({
+        meta: orphan.meta,
         relPath,
-        Math.floor((await stat(newSidecarAbs)).mtimeMs),
-        await entryFileTimes(root, relPath, orphan.meta)
-      )
+        sidecarMtime: Math.floor((await stat(newSidecarAbs)).mtimeMs),
+        times: await entryFileTimes(root, relPath, orphan.meta)
+      })
       summary.relocated += 1
       return
     }
@@ -530,12 +561,12 @@ export async function syncLibrary(
     const meta = buildNewSidecar(fp, groupCompanions(mediaName, siblings, matchLevel), probed ?? {})
     const newSidecarAbs = await store.write(abs, meta)
     tree.sidecars.set(relPath, newSidecarAbs)
-    db.upsertFromSidecar(
+    queueMediaUpsert({
       meta,
       relPath,
-      Math.floor((await stat(newSidecarAbs)).mtimeMs),
-      await entryFileTimes(root, relPath, meta)
-    )
+      sidecarMtime: Math.floor((await stat(newSidecarAbs)).mtimeMs),
+      times: await entryFileTimes(root, relPath, meta)
+    })
     summary.added += 1
   }
 
@@ -550,11 +581,17 @@ export async function syncLibrary(
       console.error(`[library] skipped ${entry[0]}:`, e)
     }
   })
+  if (pendingMediaUpserts.length > 0) {
+    db.upsertManyFromSidecars(pendingMediaUpserts)
+    pendingMediaUpserts.length = 0
+  }
 
   // Step 5: cleanup — rows whose media file is gone
   await assertLibraryAvailable(root)
   onProgress?.({ phase: 'cleanup', processed: 0, total: 0 })
+  let cleanupCount = 0
   for (const row of db.listIndexed()) {
+    if (++cleanupCount % YIELD_EVERY === 0) await yieldLoop()
     if (tree.mediaFiles.has(row.filePath)) continue
     if (tree.sidecars.has(row.filePath)) {
       // Sidecar kept, media gone (and not re-associated) → missing.

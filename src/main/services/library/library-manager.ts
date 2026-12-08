@@ -271,12 +271,24 @@ function runSync(handle: LibraryHandle, force = false): Promise<void> {
       db.scanCache.begin(handle.fullSyncRequested)
       handle.fullSyncRequested = false
       let inventory: Map<string, string[]> | undefined
+      // Coalesce per-file progress notifications in the main process: emitting
+      // on every file floods IPC validation and renderer re-renders during large
+      // scans. Phase changes and completion still fire immediately.
+      let lastProgressAt = 0
+      let lastPhase: SyncProgress['phase'] | null = null
+      const emitProgress = (p: Omit<SyncProgress, 'libraryId'>): void => {
+        const now = performance.now()
+        if (p.phase !== 'done' && p.phase === lastPhase && now - lastProgressAt < 100) return
+        lastProgressAt = now
+        lastPhase = p.phase
+        libraryEvents.emit('sync-progress', { libraryId: library.id, ...p })
+      }
       await syncLibrary(
         library,
         db,
         ignored,
         store,
-        (p) => libraryEvents.emit('sync-progress', { libraryId: library.id, ...p }),
+        emitProgress,
         () => handle.stopped,
         (directories) => { inventory = directories }
       )
@@ -291,7 +303,7 @@ function runSync(handle: LibraryHandle, force = false): Promise<void> {
       if (isIndexCorruption(e)) recoverIndex(handle.library.id)
       else notifySyncFailed(handle.library, e)
     } finally {
-      try { handle.db.scanCache.flush() }
+      try { await handle.db.scanCache.flushAsync() }
       catch (error) { console.warn(`[library] scan cache could not be saved:`, error) }
       handle.syncPending -= 1
     }

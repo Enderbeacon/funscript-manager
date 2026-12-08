@@ -1,5 +1,5 @@
 import { constants as fsConstants, existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises'
+import { access, copyFile, mkdir, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import { LIBRARY_META_DIR, SIDECAR_SUFFIX } from '@shared/constants'
@@ -188,12 +188,25 @@ export class SidecarStore {
     return this.candidates(mediaAbs).find((p) => existsSync(p)) ?? this.target(mediaAbs)
   }
 
+  /** Async counterpart to `locate` so scan/match loops never block the main thread on disk stat. */
+  async locateAsync(mediaAbs: string): Promise<string> {
+    for (const candidate of this.candidates(mediaAbs)) {
+      try {
+        await access(candidate)
+        return candidate
+      } catch {
+        // Try the next candidate location.
+      }
+    }
+    return this.target(mediaAbs)
+  }
+
   exists(mediaAbs: string): boolean {
     return this.candidates(mediaAbs).some((p) => existsSync(p))
   }
 
   async read(mediaAbs: string): Promise<SidecarReadResult> {
-    const read = await this.readAt(this.locate(mediaAbs))
+    const read = await this.readAt(await this.locateAsync(mediaAbs))
     // Work on a copy: discovering during a read must not alter the scan snapshot.
     if (!read.ok) return read
     const meta = { ...read.meta }

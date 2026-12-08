@@ -252,8 +252,30 @@ export function isIndexCorruption(e: unknown): boolean {
   return code === 'SQLITE_NOTADB' || code === 'SQLITE_CORRUPT' || code?.startsWith('SQLITE_CORRUPT_') === true
 }
 
+export interface SidecarUpsertEntry {
+  meta: MediaMeta
+  relPath: string
+  sidecarMtime: number
+  times?: EntryFileTimes
+}
+
+interface UpsertStatements {
+  deletePathCollision: Database.Statement
+  upsertMedia: Database.Statement
+  deleteChildTables: Database.Statement[]
+  deleteFts: Database.Statement
+  insertNameTables: { field: NameField; stmt: Database.Statement }[]
+  updatePlaylistRank: Database.Statement
+  insertSource: Database.Statement
+  insertSubtitle: Database.Statement
+  insertVersion: Database.Statement
+  insertFileRef: Database.Statement
+  insertFts: Database.Statement
+}
+
 export class LibraryIndexDb {
   scanCache: LibraryScanCache
+  private upsertStmts: UpsertStatements | null = null
   private constructor(
     private db: Database.Database,
     private readonly dbPath: string
@@ -291,6 +313,7 @@ export class LibraryIndexDb {
       // Already unusable; the files are what matter.
     }
     this.db = LibraryIndexDb.recreate(this.dbPath)
+    this.upsertStmts = null
     this.scanCache = new LibraryScanCache(this.db)
   }
 
@@ -342,6 +365,10 @@ export class LibraryIndexDb {
     const db = new Database(dbPath)
     try {
       db.pragma('journal_mode = WAL')
+      // WAL with synchronous=NORMAL avoids per-commit full fsync stalls on the
+      // main thread while remaining atomic and crash-safe across app exits.
+      db.pragma('synchronous = NORMAL')
+      db.pragma('busy_timeout = 5000')
       const version = db.pragma('user_version', { simple: true }) as number
       if (version === 0 && !LibraryIndexDb.hasCurrentShape(db)) {
         const existing = db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()
@@ -390,6 +417,124 @@ export class LibraryIndexDb {
     }))
   }
 
+  private getUpsertStatements(): UpsertStatements {
+    if (this.upsertStmts) return this.upsertStmts
+    const childTables = [
+      ...NAME_TABLES.values(),
+      'media_source',
+      'media_subtitle',
+      'media_file_ref',
+      'script_version'
+    ]
+    this.upsertStmts = {
+      deletePathCollision: this.db.prepare('DELETE FROM media WHERE file_path = ? AND id <> ?'),
+      upsertMedia: this.db.prepare(
+        `INSERT INTO media (id, file_path, file_size, fingerprint, title, duration_ms, resolution, codec, vr, missing, wanted, rating, favorite, created_at, updated_at, file_added_at, file_modified_at, sidecar_mtime)
+         VALUES (@id, @filePath, @fileSize, @fingerprint, @title, @durationMs, @resolution, @codec, @vr, @wanted, @wanted, @rating, @favorite, @createdAt, @updatedAt, @fileAddedAt, @fileModifiedAt, @sidecarMtime)
+         ON CONFLICT(id) DO UPDATE SET
+           file_path = @filePath, file_size = @fileSize, fingerprint = @fingerprint,
+           title = @title, duration_ms = @durationMs, resolution = @resolution, codec = @codec,
+           vr = @vr,
+           missing = @wanted, wanted = @wanted,
+           rating = @rating, favorite = @favorite,
+           created_at = @createdAt, updated_at = @updatedAt,
+           -- Only the scanner has been to the filesystem; an edit coming
+           -- through here keeps whatever it last found.
+           file_added_at = COALESCE(@fileAddedAt, file_added_at),
+           file_modified_at = COALESCE(@fileModifiedAt, file_modified_at),
+           sidecar_mtime = @sidecarMtime`
+      ),
+      deleteChildTables: childTables.map((table) =>
+        this.db.prepare(`DELETE FROM ${table} WHERE media_id = ?`)
+      ),
+      deleteFts: this.db.prepare('DELETE FROM media_fts WHERE media_id = ?'),
+      insertNameTables: [...NAME_TABLES.entries()].map(([field, table]) => ({
+        field,
+        stmt: this.db.prepare(`INSERT OR IGNORE INTO ${table} (media_id, name) VALUES (?, ?)`)
+      })),
+      updatePlaylistRank: this.db.prepare(
+        'UPDATE media_playlist SET rank = ? WHERE media_id = ? AND name = ?'
+      ),
+      insertSource: this.db.prepare(
+        'INSERT INTO media_source (media_id, source_type, source_url, fetched_at) VALUES (?, ?, ?, ?)'
+      ),
+      insertSubtitle: this.db.prepare(
+        'INSERT INTO media_subtitle (media_id, language, path) VALUES (?, ?, ?)'
+      ),
+      insertVersion: this.db.prepare(
+        `INSERT OR REPLACE INTO script_version (id, media_id, name, author, is_multi_axis, is_default)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ),
+      insertFileRef: this.db.prepare(
+        'INSERT INTO media_file_ref (media_id, kind, path, path_key) VALUES (?, ?, ?, ?)'
+      ),
+      insertFts: this.db.prepare(
+        'INSERT INTO media_fts (media_id, title, tags, notes) VALUES (?, ?, ?, ?)'
+      )
+    }
+    return this.upsertStmts
+  }
+
+  private writeSidecarEntry(stmts: UpsertStatements, entry: SidecarUpsertEntry): void {
+    const { meta, relPath, sidecarMtime, times } = entry
+    // A moved file can collide on the UNIQUE path with a stale row; the
+    // stale row loses (its sidecar no longer exists at that path).
+    stmts.deletePathCollision.run(relPath, meta.id)
+    stmts.upsertMedia.run({
+      id: meta.id,
+      filePath: relPath,
+      fileSize: meta.fileFingerprint.size,
+      fingerprint: meta.fileFingerprint.blake3Head,
+      title: meta.title ?? null,
+      durationMs: meta.mediaInfo?.durationMs ?? null,
+      resolution:
+        meta.mediaInfo?.width && meta.mediaInfo?.height
+          ? `${meta.mediaInfo.width}x${meta.mediaInfo.height}`
+          : null,
+      codec: meta.mediaInfo?.videoCodec ?? meta.mediaInfo?.audioCodec ?? null,
+      vr: meta.vr ? JSON.stringify(meta.vr) : null,
+      // A placeholder is missing by definition: there is no file yet.
+      wanted: meta.wanted ? 1 : 0,
+      rating: meta.userMeta.rating ?? null,
+      favorite: meta.userMeta.favorite ? 1 : 0,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+      fileAddedAt: times?.addedAt ?? null,
+      fileModifiedAt: times?.modifiedAt ?? null,
+      sidecarMtime
+    })
+
+    for (const del of stmts.deleteChildTables) del.run(meta.id)
+    stmts.deleteFts.run(meta.id)
+
+    for (const { field, stmt } of stmts.insertNameTables) {
+      for (const name of meta[field]) stmt.run(meta.id, name)
+    }
+    // Ranks ride along with playlist membership. Written separately so the
+    // loop above stays the one that handles every name list the same way;
+    // a name with no rank keeps NULL and sorts as "never ordered".
+    for (const [name, rank] of Object.entries(meta.playlistRanks)) {
+      stmts.updatePlaylistRank.run(rank, meta.id, name)
+    }
+
+    for (const s of meta.sources) stmts.insertSource.run(meta.id, s.type, s.url, s.fetchedAt ?? null)
+    for (const sub of meta.subtitles) stmts.insertSubtitle.run(meta.id, sub.language ?? null, sub.path)
+    for (const v of meta.scriptVersions) {
+      stmts.insertVersion.run(
+        v.id,
+        meta.id,
+        v.name,
+        v.author ?? null,
+        isMultiAxis(v) ? 1 : 0,
+        v.isDefault ? 1 : 0
+      )
+    }
+    for (const ref of companionRefs(meta, relPath)) {
+      stmts.insertFileRef.run(meta.id, ref.kind, ref.path, ref.path.toLowerCase())
+    }
+    stmts.insertFts.run(meta.id, meta.title ?? '', meta.tags.join(' '), meta.userMeta.notes ?? '')
+  }
+
   /**
    * Upsert one media entry and all derived relations from its sidecar.
    *
@@ -402,106 +547,19 @@ export class LibraryIndexDb {
     sidecarMtime: number,
     times?: EntryFileTimes
   ): void {
-    const tx = this.db.transaction(() => {
-      // A moved file can collide on the UNIQUE path with a stale row; the
-      // stale row loses (its sidecar no longer exists at that path).
-      this.db
-        .prepare('DELETE FROM media WHERE file_path = ? AND id <> ?')
-        .run(relPath, meta.id)
-      this.db
-        .prepare(
-          `INSERT INTO media (id, file_path, file_size, fingerprint, title, duration_ms, resolution, codec, vr, missing, wanted, rating, favorite, created_at, updated_at, file_added_at, file_modified_at, sidecar_mtime)
-           VALUES (@id, @filePath, @fileSize, @fingerprint, @title, @durationMs, @resolution, @codec, @vr, @wanted, @wanted, @rating, @favorite, @createdAt, @updatedAt, @fileAddedAt, @fileModifiedAt, @sidecarMtime)
-           ON CONFLICT(id) DO UPDATE SET
-             file_path = @filePath, file_size = @fileSize, fingerprint = @fingerprint,
-             title = @title, duration_ms = @durationMs, resolution = @resolution, codec = @codec,
-             vr = @vr,
-             missing = @wanted, wanted = @wanted,
-             rating = @rating, favorite = @favorite,
-             created_at = @createdAt, updated_at = @updatedAt,
-             -- Only the scanner has been to the filesystem; an edit coming
-             -- through here keeps whatever it last found.
-             file_added_at = COALESCE(@fileAddedAt, file_added_at),
-             file_modified_at = COALESCE(@fileModifiedAt, file_modified_at),
-             sidecar_mtime = @sidecarMtime`
-        )
-        .run({
-          id: meta.id,
-          filePath: relPath,
-          fileSize: meta.fileFingerprint.size,
-          fingerprint: meta.fileFingerprint.blake3Head,
-          title: meta.title ?? null,
-          durationMs: meta.mediaInfo?.durationMs ?? null,
-          resolution:
-            meta.mediaInfo?.width && meta.mediaInfo?.height
-              ? `${meta.mediaInfo.width}x${meta.mediaInfo.height}`
-              : null,
-          codec: meta.mediaInfo?.videoCodec ?? meta.mediaInfo?.audioCodec ?? null,
-          vr: meta.vr ? JSON.stringify(meta.vr) : null,
-          // A placeholder is missing by definition: there is no file yet.
-          wanted: meta.wanted ? 1 : 0,
-          rating: meta.userMeta.rating ?? null,
-          favorite: meta.userMeta.favorite ? 1 : 0,
-          createdAt: meta.createdAt,
-          updatedAt: meta.updatedAt,
-          fileAddedAt: times?.addedAt ?? null,
-          fileModifiedAt: times?.modifiedAt ?? null,
-          sidecarMtime
-        })
+    const stmts = this.getUpsertStatements()
+    this.db.transaction(() => {
+      this.writeSidecarEntry(stmts, { meta, relPath, sidecarMtime, times })
+    })()
+  }
 
-      for (const table of [
-        ...NAME_TABLES.values(),
-        'media_source',
-        'media_subtitle',
-        'media_file_ref',
-        'script_version'
-      ]) {
-        this.db.prepare(`DELETE FROM ${table} WHERE media_id = ?`).run(meta.id)
-      }
-      this.db.prepare('DELETE FROM media_fts WHERE media_id = ?').run(meta.id)
-
-      for (const [field, table] of NAME_TABLES) {
-        const insert = this.db.prepare(`INSERT OR IGNORE INTO ${table} (media_id, name) VALUES (?, ?)`)
-        for (const name of meta[field]) insert.run(meta.id, name)
-      }
-      // Ranks ride along with playlist membership. Written separately so the
-      // loop above stays the one that handles every name list the same way;
-      // a name with no rank keeps NULL and sorts as "never ordered".
-      const insRank = this.db.prepare('UPDATE media_playlist SET rank = ? WHERE media_id = ? AND name = ?')
-      for (const [name, rank] of Object.entries(meta.playlistRanks)) {
-        insRank.run(rank, meta.id, name)
-      }
-
-      const insSource = this.db.prepare(
-        'INSERT INTO media_source (media_id, source_type, source_url, fetched_at) VALUES (?, ?, ?, ?)'
-      )
-      for (const s of meta.sources) insSource.run(meta.id, s.type, s.url, s.fetchedAt ?? null)
-
-      const insSub = this.db.prepare(
-        'INSERT INTO media_subtitle (media_id, language, path) VALUES (?, ?, ?)'
-      )
-      for (const sub of meta.subtitles) insSub.run(meta.id, sub.language ?? null, sub.path)
-
-      const insVersion = this.db.prepare(
-        `INSERT OR REPLACE INTO script_version (id, media_id, name, author, is_multi_axis, is_default)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      for (const v of meta.scriptVersions) {
-        insVersion.run(v.id, meta.id, v.name, v.author ?? null, isMultiAxis(v) ? 1 : 0, v.isDefault ? 1 : 0)
-      }
-
-      const insRef = this.db.prepare(
-        'INSERT INTO media_file_ref (media_id, kind, path, path_key) VALUES (?, ?, ?, ?)'
-      )
-      for (const ref of companionRefs(meta, relPath)) {
-        insRef.run(meta.id, ref.kind, ref.path, ref.path.toLowerCase())
-      }
-
-      this.db
-        .prepare('INSERT INTO media_fts (media_id, title, tags, notes) VALUES (?, ?, ?, ?)')
-        .run(meta.id, meta.title ?? '', meta.tags.join(' '), meta.userMeta.notes ?? '')
-    })
-    tx()
+  /** Commit a small batch of sidecar upserts in one WAL transaction. */
+  upsertManyFromSidecars(entries: SidecarUpsertEntry[]): void {
+    if (entries.length === 0) return
+    const stmts = this.getUpsertStatements()
+    this.db.transaction(() => {
+      for (const entry of entries) this.writeSidecarEntry(stmts, entry)
+    })()
   }
 
   updatePath(id: string, relPath: string): void {
