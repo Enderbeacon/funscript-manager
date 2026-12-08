@@ -49,14 +49,23 @@ export class MpvSource extends BaseMediaSource implements MediaSourceAdapter {
   }
 
   private async attach(client: MpvIpcClient): Promise<void> {
-    await client.observeProperty('time-pos', (v) =>
-      this.clock.setPosition(typeof v === 'number' ? v * 1000 : null)
-    )
+    await client.observeProperty('time-pos', (v) => {
+      const hadPosition = this.clock.positionMs() !== null
+      const next = typeof v === 'number' ? v * 1000 : null
+      this.clock.correctPosition(next)
+      if (!hadPosition && next !== null) this.emit('clock-changed', { discontinuity: true })
+    })
     await client.observeProperty('pause', (v) => {
-      if (typeof v === 'boolean') this.clock.setPaused(v)
+      if (typeof v === 'boolean') {
+        this.clock.setPaused(v)
+        this.emit('clock-changed', { discontinuity: true })
+      }
     })
     await client.observeProperty('speed', (v) => {
-      if (typeof v === 'number') this.clock.setSpeed(v)
+      if (typeof v === 'number') {
+        this.clock.setSpeed(v)
+        this.emit('clock-changed', { discontinuity: true })
+      }
     })
     await client.observeProperty('duration', (v) =>
       this.clock.setDuration(typeof v === 'number' ? v * 1000 : null)
@@ -84,13 +93,20 @@ export class MpvSource extends BaseMediaSource implements MediaSourceAdapter {
       this.emit('ended')
     })
     client.on('event', (e) => {
-      if (e.event === 'seek') this.clock.invalidatePosition()
+      if (e.event === 'seek') {
+        this.clock.invalidatePosition()
+        this.emit('clock-changed', { discontinuity: true })
+      }
+      if (e.event === 'playback-restart') {
+        this.emit('clock-changed', { discontinuity: true })
+      }
       if (e.event === 'idle') this.notePath(null)
     })
     client.on('close', () => {
       this.client = null
       this.clock.reset()
       this.lastPath = null
+      this.emit('clock-changed', { discontinuity: true })
       this.emit('closed')
     })
   }

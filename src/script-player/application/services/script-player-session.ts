@@ -773,7 +773,10 @@ export class ScriptPlayerSession extends EventEmitter {
   /** Stream the current value at the output's own interval. */
   private sendFixed(runtime: RuntimeOutput, now: number): void {
     if (now - runtime.lastTickAt < runtime.profile.updateIntervalMs) return
-    const elapsed = runtime.lastTickAt > 0 ? now - runtime.lastTickAt : runtime.profile.updateIntervalMs
+    const maxElapsed = Math.max(runtime.profile.updateIntervalMs * 4, 100)
+    const elapsed = runtime.lastTickAt > 0
+      ? Math.min(now - runtime.lastTickAt, maxElapsed)
+      : runtime.profile.updateIntervalMs
     runtime.lastTickAt = now
     const command = this.commandFor(runtime, this.axes, elapsed)
     if (command) this.queueSend(runtime, command)
@@ -906,7 +909,10 @@ export class ScriptPlayerSession extends EventEmitter {
     runtime.receivedMessages++
     runtime.lastReceivedAt = Date.now()
     runtime.lastResponse = payload.trim().slice(-160) || null
-    this.emitChanged()
+    // Surface the first reply immediately (e.g. Handy's latency reading), then
+    // coalesce ongoing device chatter so high-rate echoes do not flood IPC.
+    if (runtime.receivedMessages === 1) this.emitChanged()
+    else this.maybeBroadcast()
   }
 
   private transportClosed(runtime: RuntimeOutput, generation: number): void {

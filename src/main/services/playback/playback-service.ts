@@ -25,7 +25,8 @@ import { toLocalPath } from './sources/base'
 import type { MediaSourceCapabilities } from './sources/port'
 import {
   clearScriptPlayer,
-  loadScriptPlayer
+  loadScriptPlayer,
+  syncScriptPlayerClock
 } from '@script-player/composition/session'
 import type { ScriptPlayerAxis } from '@script-player/shared/config'
 
@@ -163,7 +164,13 @@ export async function initPlayback(): Promise<void> {
   configureMediaSources(settings.playback.sources, settings.playback.currentSourceId)
 
   // The current player changed file: look at what it is on now.
-  mediaSourceEvents.on('path-changed', () => scheduleFollow())
+  mediaSourceEvents.on('path-changed', () => {
+    syncScriptPlayerClock(true)
+    scheduleFollow()
+  })
+  mediaSourceEvents.on('clock-changed', ({ discontinuity }) => {
+    syncScriptPlayerClock(discontinuity)
+  })
   mediaSourceEvents.on('ended', ({ sourceId }) => {
     // Only the current player gets to end the thing we are playing.
     if (currentMediaId === null || activeMediaSource()?.id !== sourceId) return
@@ -417,6 +424,7 @@ export async function setPaused(paused: boolean): Promise<void> {
   const active = activeMediaSource()
   if (!active?.adapter.capabilities.pause) return
   await active.adapter.setPaused(paused)
+  syncScriptPlayerClock(true)
 }
 
 /** Jump to a position in the file playing now; ignored when nothing is. */
@@ -424,6 +432,7 @@ export async function seek(positionMs: number): Promise<void> {
   const active = activeMediaSource()
   if (!active?.adapter.capabilities.seek) return
   await active.adapter.seek(positionMs)
+  syncScriptPlayerClock(true)
 }
 
 /**

@@ -1,12 +1,10 @@
 import { dialog, shell } from 'electron'
-import { AppError } from '@shared/errors'
 import { broadcast, handle } from '../../../main/ipc/register'
 import * as config from '../../../main/services/config/config-service'
 import * as playback from '../../../main/services/playback/playback-service'
-import { scriptPlayerSession, configureScriptPlayer } from '../../composition/session'
-import { SerialTCodeTransport } from '../../infrastructure/outputs/serial'
+import { effectiveProxy } from '../../../main/services/net/proxy'
+import { scriptPlayerSession, configureScriptPlayer, setScriptPlayerProxy } from '../../composition/session'
 import { protectString } from '../../infrastructure/credentials/protected-string'
-import { loadScriptFile } from '../../infrastructure/scripts/load-scripts'
 import {
   attachScriptPlayerWindow,
   detachScriptPlayerWindow,
@@ -34,6 +32,7 @@ export function registerScriptPlayerHandlers(): void {
   registered = true
 
   scriptPlayerSession.setClock({ sample: () => playback.status() })
+  setScriptPlayerProxy(effectiveProxy())
   scriptPlayerSession.on('changed', (status) => broadcast('event:script-player-changed', status))
   onScriptPlayerSurfaceChanged((detached) =>
     broadcast('event:script-player-surface', { detached })
@@ -64,14 +63,8 @@ export function registerScriptPlayerHandlers(): void {
     const current = (await config.getSettings()).scriptPlayer
     return saveSettings({ ...current, outputs: current.outputs.filter((item) => item.id !== id) })
   })
-  handle('script-player:connect', async ({ id }) => {
-    await scriptPlayerSession.connect(id)
-    return scriptPlayerSession.status()
-  })
-  handle('script-player:disconnect', async ({ id }) => {
-    await scriptPlayerSession.disconnect(id)
-    return scriptPlayerSession.status()
-  })
+  handle('script-player:connect', ({ id }) => scriptPlayerSession.connect(id))
+  handle('script-player:disconnect', ({ id }) => scriptPlayerSession.disconnect(id))
   handle('script-player:pickScript', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
@@ -79,24 +72,14 @@ export function registerScriptPlayerHandlers(): void {
     })
     return { path: result.canceled ? null : (result.filePaths[0] ?? null) }
   })
-  handle('script-player:axisLoad', async ({ axis, path }) => {
-    const file = await loadScriptFile(path, axis, true)
-    if (!file) throw new AppError('script_unreadable')
-    scriptPlayerSession.loadAxisScript(axis, file)
-    return scriptPlayerSession.status()
-  })
-  handle('script-player:axisClear', ({ axis }) => {
-    scriptPlayerSession.clearAxisScript(axis)
-    return scriptPlayerSession.status()
-  })
-  handle('script-player:axisReload', ({ axis }) => {
-    scriptPlayerSession.reloadAxisScript(axis)
-    return scriptPlayerSession.status()
-  })
-  handle('script-player:axisLock', ({ axis, locked }) => {
+  handle('script-player:axisLoad', ({ axis, path }) =>
+    scriptPlayerSession.loadAxisScript(axis, path)
+  )
+  handle('script-player:axisClear', ({ axis }) => scriptPlayerSession.clearAxisScript(axis))
+  handle('script-player:axisReload', ({ axis }) => scriptPlayerSession.reloadAxisScript(axis))
+  handle('script-player:axisLock', ({ axis, locked }) =>
     scriptPlayerSession.setAxisLocked(axis, locked)
-    return scriptPlayerSession.status()
-  })
+  )
   handle('script-player:axisReveal', ({ axis }) => {
     const path = scriptPlayerSession.axisScriptPath(axis)
     if (path) shell.showItemInFolder(path)
@@ -106,7 +89,7 @@ export function registerScriptPlayerHandlers(): void {
   })
   handle('script-player:listSerialPorts', async () => {
     try {
-      const ports = await SerialTCodeTransport.list()
+      const ports = await scriptPlayerSession.listSerialPorts()
       return {
         // Windows has no maker to name for a port built into the machine, and
         // fills the field with a parenthesised stand-in translated into the

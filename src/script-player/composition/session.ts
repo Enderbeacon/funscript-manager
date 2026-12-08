@@ -1,9 +1,7 @@
 import type { ScriptPlayerAxis, ScriptPlayerSettings } from '../shared/config'
-import { ScriptPlayerSession } from '../application/services/script-player-session'
-import { createOutputTransport } from '../infrastructure/outputs/factory'
-import { loadScriptFiles, scriptFiles } from '../infrastructure/scripts/load-scripts'
+import { ScriptPlayerClient } from '../infrastructure/process/script-player-client'
 
-export const scriptPlayerSession = new ScriptPlayerSession(createOutputTransport, scriptFiles)
+export const scriptPlayerSession = new ScriptPlayerClient()
 
 /**
  * `enabled` is false when the app's script route points at MultiFunPlayer
@@ -25,12 +23,19 @@ export async function loadScriptPlayer(
   files: Partial<Record<ScriptPlayerAxis, string>>,
   fileAxes?: Partial<Record<ScriptPlayerAxis, ScriptPlayerAxis>>
 ): Promise<void> {
-  const scripts = await loadScriptFiles(files, fileAxes)
-  scriptPlayerSession.load(mediaId, scriptVersionId, scripts)
+  await scriptPlayerSession.load(mediaId, scriptVersionId, files, fileAxes)
 }
 
 export function clearScriptPlayer(): void {
   scriptPlayerSession.clear()
+}
+
+export function syncScriptPlayerClock(discontinuity = false): void {
+  scriptPlayerSession.syncClock(discontinuity)
+}
+
+export function setScriptPlayerProxy(proxyUrl: string): void {
+  scriptPlayerSession.setProxy(proxyUrl)
 }
 
 export async function disposeScriptPlayer(): Promise<void> {

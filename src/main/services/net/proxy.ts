@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { session } from 'electron'
 import { Dispatcher, ProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { isSupportedProxy } from '@shared/url'
+import { setScriptPlayerProxy } from '@script-player/composition/session'
 import { getSettings } from '../config/config-service'
 
 /**
@@ -51,6 +52,11 @@ const PROBE_URL = 'https://example.com/'
 /** The proxy in force for Node's fetch, or empty for a direct connection. */
 function effective(): string {
   return configured || system
+}
+
+/** The currently effective HTTP proxy URL (configured or system), or empty for direct. */
+export function effectiveProxy(): string {
+  return effective()
 }
 
 /** The configured proxy, for the processes we hand a command line to. */
@@ -160,6 +166,7 @@ export async function refreshSystemProxy(): Promise<void> {
   if (next === system) return
   system = next
   dropUnused()
+  setScriptPlayerProxy(effective())
   console.log(`[proxy] system proxy: ${system || 'direct'}`)
 }
 
@@ -192,4 +199,5 @@ export async function applyProxySettings(): Promise<void> {
 
   await refreshSystemProxy()
   dropUnused()
+  setScriptPlayerProxy(effective())
 }

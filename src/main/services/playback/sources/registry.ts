@@ -24,6 +24,8 @@ export interface MediaSourceRegistryEvents {
   changed: (status: MediaSourceStatus[]) => void
   /** The current player moved to a different file (including one we did not open). */
   'path-changed': (p: { sourceId: string; path: string | null }) => void
+  /** The current player's playback clock changed (pause, seek, speed or fresh anchor). */
+  'clock-changed': (p: { sourceId: string; discontinuity: boolean }) => void
   /** A file ran out on the current player. */
   ended: (p: { sourceId: string }) => void
 }
@@ -183,6 +185,10 @@ async function connectSource(id: string, launch: boolean): Promise<void> {
       if (generation !== runtime.generation || currentId !== id) return
       mediaSourceEvents.emit('path-changed', { sourceId: id, path })
       emitChanged()
+    })
+    adapter.on('clock-changed', ({ discontinuity }) => {
+      if (generation !== runtime.generation || currentId !== id) return
+      mediaSourceEvents.emit('clock-changed', { sourceId: id, discontinuity })
     })
     adapter.on('ended', () => {
       if (generation !== runtime.generation || currentId !== id) return

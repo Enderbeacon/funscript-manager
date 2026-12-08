@@ -72,9 +72,11 @@ export class InternalSource extends BaseMediaSource implements MediaSourceAdapte
     this.clock.setSpeed(report.playbackRate ?? 1)
     this.clock.setPaused(report.paused || report.buffering === true || report.ended)
     const seeked = report.seekToken !== undefined && report.seekToken !== this.lastReportSeekToken
-    this.clock.correctPosition(report.positionMs, report.sampledAtMs, seeked || report.ended)
+    const discontinuity = seeked || report.ended
+    this.clock.correctPosition(report.positionMs, report.sampledAtMs, discontinuity)
     if (report.seekToken !== undefined) this.lastReportSeekToken = report.seekToken
     this.clock.setVolume(report.volume)
+    this.emit('clock-changed', { discontinuity })
     if (report.ended && this.loadedPath !== null && this.endedFor !== this.loadedPath) {
       this.endedFor = this.loadedPath
       this.emit('ended')
@@ -163,6 +165,7 @@ export class InternalSource extends BaseMediaSource implements MediaSourceAdapte
     if (!this.connected) throw new AppError('player_unreachable')
     this.clock.setPaused(paused)
     setVideoIntent({ paused })
+    this.emit('clock-changed', { discontinuity: true })
   }
 
   async seek(positionMs: number): Promise<void> {
@@ -174,6 +177,7 @@ export class InternalSource extends BaseMediaSource implements MediaSourceAdapte
     // Reports sampled before this request must not undo the immediate seek.
     this.lastReportAt = performance.timeOrigin + performance.now()
     requestVideoSeek(positionMs)
+    this.emit('clock-changed', { discontinuity: true })
   }
 
   async setVolume(volume: number): Promise<void> {

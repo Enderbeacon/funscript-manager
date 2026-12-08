@@ -145,8 +145,9 @@ export class HereSphereSource extends BaseMediaSource implements MediaSourceAdap
       this.clock.setPaused(state.playerState !== STATE_PLAYING)
     }
     if (typeof state.currentTime === 'number' && state.currentTime >= 0) {
-      this.clock.setPosition(state.currentTime * 1000)
+      this.clock.correctPosition(state.currentTime * 1000)
     }
+    this.emit('clock-changed', { discontinuity: false })
 
     if (
       this.endedFor !== path &&
@@ -222,12 +223,15 @@ export class HereSphereSource extends BaseMediaSource implements MediaSourceAdap
 
   setPaused(paused: boolean): Promise<void> {
     this.send({ playerState: paused ? 1 : STATE_PLAYING })
+    this.clock.setPaused(paused)
+    this.emit('clock-changed', { discontinuity: true })
     return Promise.resolve()
   }
 
   seek(positionMs: number): Promise<void> {
     this.send({ currentTime: positionMs / 1000 })
     this.clock.setPosition(positionMs)
+    this.emit('clock-changed', { discontinuity: true })
     return Promise.resolve()
   }
 

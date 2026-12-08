@@ -36,6 +36,8 @@ export const EMPTY_READING: MediaSourceReading = {
 export interface MediaSourceEvents {
   /** It moved to a different file, or to none. */
   'path-changed': (p: { path: string | null }) => void
+  /** The playback clock moved, paused, resumed, changed speed or seeked. */
+  'clock-changed': (p: { discontinuity: boolean }) => void
   /** The file ran out on its own — not a pause, not a user stop. */
   ended: () => void
   /** The connection dropped from the player's side. */

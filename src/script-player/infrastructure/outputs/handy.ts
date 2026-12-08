@@ -1,5 +1,4 @@
 import type { OutputTransport, OutputTransportEvents } from '../../application/ports/output'
-import { unprotectString } from '../credentials/protected-string'
 
 const API_BASE = 'https://www.handyfeeling.com/api/handy/v2'
 
@@ -8,16 +7,17 @@ export class HandyOutputTransport implements OutputTransport {
   private controller: AbortController | null = null
   private headers: Record<string, string> = {}
 
-  constructor(private readonly protectedConnectionKey: string) {}
+  /** Takes the decrypted key in memory; safeStorage lives only in the main process. */
+  constructor(private readonly connectionKey: string) {}
 
   setEvents(events: OutputTransportEvents): void {
     this.events = events
   }
 
   async connect(): Promise<void> {
-    const connectionKey = unprotectString(this.protectedConnectionKey)
+    if (!this.connectionKey) throw new Error('handy connection key missing')
     this.controller = new AbortController()
-    this.headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Connection-Key': connectionKey }
+    this.headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Connection-Key': this.connectionKey }
 
     const connected = await this.request('connected')
     if (connected.connected !== true) throw new Error('handy device is offline')

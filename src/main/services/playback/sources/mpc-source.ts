@@ -161,7 +161,8 @@ export class MpcSource extends BaseMediaSource implements MediaSourceAdapter {
     if (Number.isFinite(speed) && speed > 0) this.clock.setSpeed(speed)
     this.clock.setPaused(state !== 2)
     const position = Number(vars.get('position') ?? '')
-    if (Number.isFinite(position)) this.clock.setPosition(position)
+    if (Number.isFinite(position)) this.clock.correctPosition(position)
+    this.emit('clock-changed', { discontinuity: false })
     // Muted is its own flag in the player, but the app has one volume control:
     // muted reads as zero, which is what the slider would show anyway.
     const volume = Number(vars.get('volumelevel') ?? '')
