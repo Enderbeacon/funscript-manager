@@ -1,3 +1,7 @@
+// Expand libuv's default 4-thread I/O pool before any async filesystem work
+// runs so background library scans and downloads do not starve media streaming.
+process.env['UV_THREADPOOL_SIZE'] ??= '16'
+
 import { BrowserWindow, app } from 'electron'
 import { registerIpcHandlers } from './ipc/handlers'
 import { getSettings } from './services/config/config-service'

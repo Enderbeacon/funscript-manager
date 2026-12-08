@@ -78,20 +78,45 @@ export function registerMediaScheme(): void {
  * registered library resolves to null and comes back as a 404, so this stays a
  * view of the library rather than general file access.
  */
+/**
+ * Short-lived URL → resolved file path cache.
+ *
+ * Chromium issues many Range requests against the same media URL while playing
+ * or scrubbing; caching avoids hitting synchronous SQLite lookups on every
+ * range chunk while staying bounded and expiring promptly on moves/deletes.
+ */
+const RESOLVED_CACHE_MAX = 64
+const RESOLVED_CACHE_TTL_MS = 10_000
+const resolvedCache = new Map<string, { abs: string; at: number }>()
+
 function resolvePath(rawUrl: string): string | null {
   try {
     const url = new URL(rawUrl)
     if (url.searchParams.get('k') !== ACCESS_KEY) return null
+    const now = Date.now()
+    const cached = resolvedCache.get(rawUrl)
+    if (cached && now - cached.at < RESOLVED_CACHE_TTL_MS) return cached.abs
+
+    let resolved: string | null = null
     const path = url.searchParams.get('p')
     if (path) {
       const found = findByAbsPath(path)
-      return found ? join(found.libraryRoot, found.mediaRelPath) : null
+      resolved = found ? join(found.libraryRoot, found.mediaRelPath) : null
+    } else {
+      const libraryId = url.searchParams.get('lib')
+      const mediaId = url.searchParams.get('id')
+      if (!libraryId || !mediaId) return null
+      const loc = getMediaLocation(libraryId, mediaId)
+      resolved = join(loc.libraryRoot, loc.mediaRelPath)
     }
-    const libraryId = url.searchParams.get('lib')
-    const mediaId = url.searchParams.get('id')
-    if (!libraryId || !mediaId) return null
-    const loc = getMediaLocation(libraryId, mediaId)
-    return join(loc.libraryRoot, loc.mediaRelPath)
+    if (resolved) {
+      if (resolvedCache.size >= RESOLVED_CACHE_MAX) {
+        const oldest = resolvedCache.keys().next().value
+        if (oldest !== undefined) resolvedCache.delete(oldest)
+      }
+      resolvedCache.set(rawUrl, { abs: resolved, at: now })
+    }
+    return resolved
   } catch {
     // Library not started / media not found → no preview.
     return null
@@ -113,6 +138,7 @@ export function registerMediaProtocol(): void {
     try {
       size = (await stat(abs)).size
     } catch {
+      resolvedCache.delete(request.url)
       return new Response(null, { status: 404 })
     }
 
