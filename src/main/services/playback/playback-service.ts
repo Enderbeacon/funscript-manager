@@ -9,20 +9,23 @@ import { readMediaSidecar, writeMediaSidecar } from '../library/sidecar-store'
 import { effectiveScriptVersion } from '../library/script-axes'
 import { ensureMfp, type MfpStatus } from './mfp'
 import { pluginApply } from './mfp-bridge'
+import { loadOfsScripts, mfpOfsBridge } from './mfp-ofs-bridge'
 import { prepareSession } from './playback-session'
 import { applyRememberedSubtitle } from './subtitles'
 import { applyVrFormat } from './vr-format'
+import { videoSurfaceEvents } from './internal/surface'
 import {
   activeMediaSource,
   activeReading,
   configureMediaSources,
   connectCurrent,
+  currentSourceKind,
   hasCurrentSource,
   mediaSourceEvents,
   setCurrentSource
 } from './sources/registry'
+import { EMPTY_READING, type MediaSourceCapabilities } from './sources/port'
 import { toLocalPath } from './sources/base'
-import type { MediaSourceCapabilities } from './sources/port'
 import {
   clearScriptPlayer,
   loadScriptPlayer,
@@ -158,10 +161,67 @@ function pickVersion(meta: MediaMeta, explicitId?: string): ScriptVersion | null
   )
 }
 
+/**
+ * Keep the built-in player's OFS WebSocket bridge aligned with the active
+ * script driver and selected video player. It listens only while MFP is the
+ * chosen script driver AND the built-in video player is selected; switching to
+ * any external player shuts it down so MFP detaches and follows that player.
+ */
+async function syncMfpOfsBridge(): Promise<void> {
+  const { playback } = await getSettings()
+  const enabled = playback.scriptRoute === 'mfp' && currentSourceKind() === 'internal'
+  await mfpOfsBridge.configure({ enabled, port: playback.mfpOfsPort })
+  if (!enabled) {
+    mfpOfsBridge.clearSession()
+    return
+  }
+  const active = activeMediaSource()
+  const path = active?.adapter.kind === 'internal' ? active.adapter.read().path : null
+  if (!path) return
+  const found = findByAbsPath(path)
+  if (!found) {
+    mfpOfsBridge.setSession(path, {})
+    return
+  }
+  const mediaAbs = join(found.libraryRoot, found.mediaRelPath)
+  const sidecar = await readMediaSidecar(mediaAbs)
+  const picked =
+    sidecar.ok && currentScriptVersionId !== null
+      ? pickVersion(sidecar.meta, currentScriptVersionId)
+      : sidecar.ok && currentMediaId !== found.mediaId
+        ? pickVersion(sidecar.meta)
+        : null
+  const effective = picked && sidecar.ok ? effectiveScriptVersion(sidecar.meta, picked) : null
+  const scripts = await loadOfsScripts(found.libraryRoot, mediaAbs, effective)
+  mfpOfsBridge.setSession(mediaAbs, scripts)
+}
+
 /** Take the saved player list and start watching what the current player does. */
 export async function initPlayback(): Promise<void> {
   const settings = await getSettings()
   configureMediaSources(settings.playback.sources, settings.playback.currentSourceId)
+
+  mfpOfsBridge.attach({
+    read: () => {
+      const active = activeMediaSource()
+      return active?.adapter.kind === 'internal' ? active.adapter.read() : EMPTY_READING
+    },
+    onSetPaused: (paused) => {
+      if (activeMediaSource()?.adapter.kind === 'internal') void setPaused(paused)
+    },
+    onSeek: (positionMs) => {
+      if (activeMediaSource()?.adapter.kind === 'internal') void seek(positionMs)
+    }
+  })
+  await syncMfpOfsBridge()
+
+  // Push built-in player state changes (buffering, pause, seek, ended) to MFP
+  // without waiting for the periodic sync tick.
+  videoSurfaceEvents.on('report', () => mfpOfsBridge.syncNow(false))
+  mediaSourceEvents.on('changed', () => {
+    if (activeMediaSource()?.adapter.kind === 'internal') mfpOfsBridge.syncNow(false)
+    else mfpOfsBridge.clearSession()
+  })
 
   // The current player changed file: look at what it is on now.
   mediaSourceEvents.on('path-changed', () => {
@@ -172,6 +232,7 @@ export async function initPlayback(): Promise<void> {
     syncScriptPlayerClock(discontinuity)
   })
   mediaSourceEvents.on('ended', ({ sourceId }) => {
+    mfpOfsBridge.syncNow(true)
     // Only the current player gets to end the thing we are playing.
     if (currentMediaId === null || activeMediaSource()?.id !== sourceId) return
     playbackEvents.emit('playback-ended', { mediaId: currentMediaId })
@@ -182,6 +243,7 @@ export async function initPlayback(): Promise<void> {
 export async function reconfigurePlayers(): Promise<void> {
   const { playback } = await getSettings()
   configureMediaSources(playback.sources, playback.currentSourceId)
+  await syncMfpOfsBridge()
 }
 
 /**
@@ -193,6 +255,7 @@ export async function reconfigurePlayers(): Promise<void> {
  */
 export async function switchPlayer(id: string): Promise<void> {
   await setCurrentSource(id)
+  await syncMfpOfsBridge()
   scheduleFollow()
 }
 
@@ -311,11 +374,16 @@ export async function play(opts: {
 
   const settings = await getSettings()
   const route = settings.playback.scriptRoute
+  const usingBuiltInMfp = route === 'mfp' && currentSourceKind() === 'internal'
 
   // Staging copies the scripts under the video's basename so MFP's own
-  // filename matching finds them. Nobody else reads that directory, so on the
-  // internal route it is pure file copying for an audience of none.
-  const staged = route === 'mfp' ? await prepareSession(opts.libraryRoot, mediaAbs, version) : null
+  // filename matching finds them. External players use it as the fallback when
+  // the ManagerBridge plugin is absent; the built-in player pushes scripts
+  // directly over the OFS WebSocket instead.
+  const staged =
+    route === 'mfp' && !usingBuiltInMfp
+      ? await prepareSession(opts.libraryRoot, mediaAbs, version)
+      : null
 
   const target = await requireOpenTarget()
 
@@ -374,11 +442,26 @@ export async function play(opts: {
 
   const mfpStatus = await ensureMfp(settings.playback.mfpExePath)
 
-  // Path B: if the control plugin is loaded, push the exact script→axis map so
-  // MFP loads our chosen version regardless of its own filename matching, and
-  // release the axes this version does not use (video-only sends no scripts at
-  // all, so every axis is released). Unreachable plugin → false, and the
-  // staged session directory already covers the scripts.
+  // Built-in player on the MFP route: push both playback state and exact
+  // per-axis scripts over the OFS WebSocket bridge.
+  if (target.adapter.kind === 'internal') {
+    await syncMfpOfsBridge()
+    const ofsScripts = await loadOfsScripts(opts.libraryRoot, mediaAbs, version)
+    mfpOfsBridge.setSession(mediaAbs, ofsScripts)
+    return {
+      sourceId: target.id,
+      route,
+      mfp: { status: mfpStatus, pluginServed: mfpOfsBridge.status().clients > 0 },
+      scriptVersionId: version?.id ?? null
+    }
+  }
+
+  // External player on the MFP route: if the ManagerBridge control plugin is
+  // loaded, push the exact script→axis map so MFP loads our chosen version
+  // regardless of its own filename matching, and release the axes this version
+  // does not use (video-only sends no scripts at all, so every axis is
+  // released). Unreachable plugin → false, and the staged session directory
+  // already covers the scripts.
   const pluginServed = await pluginApply(scripts, {
     mediaPath: mediaAbs,
     mfpExePath: settings.playback.mfpExePath
@@ -425,6 +508,7 @@ export async function setPaused(paused: boolean): Promise<void> {
   if (!active?.adapter.capabilities.pause) return
   await active.adapter.setPaused(paused)
   syncScriptPlayerClock(true)
+  if (active.adapter.kind === 'internal') mfpOfsBridge.syncNow(true)
 }
 
 /** Jump to a position in the file playing now; ignored when nothing is. */
@@ -433,6 +517,7 @@ export async function seek(positionMs: number): Promise<void> {
   if (!active?.adapter.capabilities.seek) return
   await active.adapter.seek(positionMs)
   syncScriptPlayerClock(true)
+  if (active.adapter.kind === 'internal') mfpOfsBridge.syncNow(true)
 }
 
 /**
@@ -471,4 +556,5 @@ export function disposePlayback(): void {
   currentScriptVersionId = null
   openedPath = null
   clearScriptPlayer()
+  void mfpOfsBridge.dispose()
 }

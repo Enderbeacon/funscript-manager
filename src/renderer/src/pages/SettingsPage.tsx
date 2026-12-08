@@ -16,6 +16,7 @@ import { showToast } from '../toasts'
 
 type SessionDir = IpcOutput<'playback:sessionDirs'>[number]
 type PluginStatus = IpcOutput<'playback:mfpPluginStatus'>
+type OfsStatus = IpcOutput<'playback:mfpOfsStatus'>
 
 /**
  * Settings. Top row is what has to be in place before anything works —
@@ -49,10 +50,12 @@ export default function SettingsPage({
   const [tab, setTab] = useState<Section>(navigationRequest?.section ?? 'general')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [mfpPath, setMfpPath] = useState('')
+  const [mfpOfsPort, setMfpOfsPort] = useState('8080')
   const [error, setError] = useState<string | null>(null)
   const [detectResult, setDetectResult] = useState<'found' | 'notFound' | null>(null)
   const [sessionDirs, setSessionDirs] = useState<SessionDir[]>([])
   const [plugin, setPlugin] = useState<PluginStatus | null>(null)
+  const [ofsStatus, setOfsStatus] = useState<OfsStatus | null>(null)
   const [copiedPath, setCopiedPath] = useState<string | null>(null)
   const [installMsg, setInstallMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [pluginBusy, setPluginBusy] = useState(false)
@@ -79,6 +82,7 @@ export default function SettingsPage({
       .then((s) => {
         setSettings(s)
         setMfpPath(s.playback.mfpExePath)
+        setMfpOfsPort(String(s.playback.mfpOfsPort))
       })
       .catch((e) => setError(toMessage(e)))
   }, [toMessage])
@@ -95,9 +99,15 @@ export default function SettingsPage({
   useEffect(() => {
     if (scriptRoute !== 'mfp') return
     ipcInvoke('playback:sessionDirs').then(setSessionDirs).catch(() => setSessionDirs([]))
+    ipcInvoke('playback:mfpOfsStatus').then(setOfsStatus).catch(() => setOfsStatus(null))
     refreshPlugin()
     // Re-check the plugin when MFP comes up/goes down (conn indicator changes).
-    return ipcOn('event:conn-status', () => refreshPlugin())
+    const offConn = ipcOn('event:conn-status', () => refreshPlugin())
+    const offOfs = ipcOn('event:mfp-ofs-status', setOfsStatus)
+    return () => {
+      offConn()
+      offOfs()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scriptRoute])
 
@@ -164,6 +174,16 @@ export default function SettingsPage({
   const saveMfpPath = (value: string): void => {
     setMfpPath(value)
     if (value !== settings?.playback.mfpExePath) void patch({ playback: { mfpExePath: value } })
+  }
+
+  const saveMfpOfsPort = (raw: string): void => {
+    const parsed = Number(raw.trim())
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+      setMfpOfsPort(String(settings?.playback.mfpOfsPort ?? 8080))
+      return
+    }
+    setMfpOfsPort(String(parsed))
+    if (parsed !== settings?.playback.mfpOfsPort) void patch({ playback: { mfpOfsPort: parsed } })
   }
 
   const browseMfp = async (): Promise<void> => {
@@ -460,6 +480,72 @@ export default function SettingsPage({
                 )}
                 <p className="settings-hint mfp-tip">{t('settings.mfp.recommended')}</p>
               </div>
+            </div>
+
+            <div className="mfp-ofs">
+              <div className="row mfp-ofs-head">
+                <span className="settings-label">{t('settings.mfp.ofs.title')}</span>
+                <span
+                  className={`mfp-plugin-status ${
+                    ofsStatus?.state === 'connected'
+                      ? 'ok'
+                      : ofsStatus?.state === 'listening'
+                        ? 'warn'
+                        : ofsStatus?.state === 'error'
+                          ? 'err'
+                          : 'off'
+                  }`}
+                >
+                  {ofsStatus?.state === 'connected'
+                    ? t('settings.mfp.ofs.status.connected')
+                    : ofsStatus?.state === 'listening'
+                      ? t('settings.mfp.ofs.status.listening')
+                      : ofsStatus?.state === 'error'
+                        ? t(
+                            ofsStatus.error === 'port_in_use'
+                              ? 'settings.mfp.ofs.status.portInUse'
+                              : 'settings.mfp.ofs.status.failed'
+                          )
+                        : t('settings.mfp.ofs.status.off')}
+                </span>
+              </div>
+              <div className="row mfp-ofs-row">
+                <code
+                  className="mfp-dir-path"
+                  title={ofsStatus?.url ?? `ws://127.0.0.1:${settings?.playback.mfpOfsPort ?? 8080}/ofs`}
+                >
+                  {ofsStatus?.url ?? `ws://127.0.0.1:${settings?.playback.mfpOfsPort ?? 8080}/ofs`}
+                </code>
+                <button
+                  className="ghost mfp-copy"
+                  onClick={() =>
+                    void copyPath(
+                      ofsStatus?.url ?? `ws://127.0.0.1:${settings?.playback.mfpOfsPort ?? 8080}/ofs`
+                    )
+                  }
+                >
+                  {copiedPath ===
+                  (ofsStatus?.url ?? `ws://127.0.0.1:${settings?.playback.mfpOfsPort ?? 8080}/ofs`)
+                    ? t('settings.mfp.copied')
+                    : t('settings.mfp.copy')}
+                </button>
+                <label className="row mfp-ofs-port">
+                  <span className="settings-hint">{t('settings.mfp.ofs.port')}</span>
+                  <input
+                    className="settings-input mfp-ofs-port-input"
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={mfpOfsPort}
+                    onChange={(e) => setMfpOfsPort(e.target.value)}
+                    onBlur={(e) => saveMfpOfsPort(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') saveMfpOfsPort(e.currentTarget.value)
+                    }}
+                  />
+                </label>
+              </div>
+              <p className="settings-hint">{t('settings.mfp.ofs.hint')}</p>
             </div>
 
             <details className="mfp-alt">

@@ -168,6 +168,12 @@ export const SettingsSchema = z.object({
       scriptRoute: ScriptRouteSchema.default('internal'),
       /** MFP executable path (empty = unset, triggers auto-detection). */
       mfpExePath: z.string().default(''),
+      /**
+       * Local WebSocket port where the built-in video player exposes the
+       * OpenFunscripter (OFS) media-source protocol for MultiFunPlayer.
+       * Defaults to 8080, matching MFP's default OFS URI (`ws://127.0.0.1:8080/ofs`).
+       */
+      mfpOfsPort: z.number().int().min(1024).max(65535).default(8080),
       /** The video players, in the order they are shown; built-in one first. */
       sources: z
         .array(MediaSourceProfileSchema)

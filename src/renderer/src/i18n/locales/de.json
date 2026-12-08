@@ -372,6 +372,18 @@
         "launched": "MultiFunPlayer gestartet; prüfe im Plugin-Panel auf Kompilierfehler.",
         "still_running": "MultiFunPlayer wurde nicht beendet — es fragt vielleicht nach dem Speichern. Bitte selbst schließen und neu starten.",
         "unavailable": "Lege zuerst oben den Pfad zu MultiFunPlayer fest."
+      },
+      "ofs": {
+        "title": "Synchronisierung für internen Player (OFS)",
+        "hint": "Füge in MultiFunPlayer die Medienquelle OFS hinzu, trage diese Adresse ein und aktiviere Auto-connect.",
+        "port": "Port",
+        "status": {
+          "connected": "Verbunden",
+          "listening": "Wartet auf MultiFunPlayer",
+          "off": "Inaktiv (externer Player gewählt)",
+          "portInUse": "Port bereits belegt",
+          "failed": "Start fehlgeschlagen"
+        }
       }
     },
     "autoDetectHint": "Die automatische Erkennung findet ein laufendes MultiFunPlayer überall, auch portable Kopien.",

@@ -104,6 +104,7 @@ import {
 } from '../services/playback/conn-status'
 import { detectMfpExecutablePath, ensureMfp, restartMfp } from '../services/playback/mfp'
 import { installPlugin, pluginStatus } from '../services/playback/mfp-bridge'
+import { mfpOfsBridge } from '../services/playback/mfp-ofs-bridge'
 import { playbackSessionDir } from '../services/playback/playback-session'
 import * as metadata from '../services/library/metadata'
 import { loadQueue, saveQueue } from '../services/taxonomy/organise-queue-store'
@@ -900,6 +901,8 @@ export function registerIpcHandlers(): void {
     return pluginStatus(settings.playback.mfpExePath)
   })
 
+  handle('playback:mfpOfsStatus', () => mfpOfsBridge.status())
+
   handle('playback:installMfpPlugin', async (input) => {
     const settings = await config.getSettings()
     const res = await installPlugin(input.mfpExePath || settings.playback.mfpExePath)
@@ -1185,6 +1188,7 @@ export function registerIpcHandlers(): void {
   // What the user was in the middle of last time, restored but not resumed.
   void queue.restore().catch((e) => console.error('[queue] could not restore the queue:', e))
   connStatusEvents.on('change', (s) => broadcast('event:conn-status', s))
+  mfpOfsBridge.on('status', (s) => broadcast('event:mfp-ofs-status', s))
   downloadEvents.on('jobs-changed', () => broadcast('event:downloads-changed', {}))
   downloadEvents.on('progress', (jobs) => broadcast('event:download-progress', { jobs }))
   depsEvents.on('progress', (p) => broadcast('event:dep-progress', p))

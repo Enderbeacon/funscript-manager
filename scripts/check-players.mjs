@@ -23,7 +23,8 @@ await writeFile(
 const checks = [
   'scripts/players-protocol-check.ts',
   'scripts/players-registry-check.ts',
-  'scripts/internal-player-check.ts'
+  'scripts/internal-player-check.ts',
+  'scripts/mfp-ofs-check.ts'
 ]
 
 try {

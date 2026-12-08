@@ -294,6 +294,11 @@ export function hasCurrentSource(): boolean {
   return currentId !== null
 }
 
+/** Kind of the selected player, even while it is closed or disconnected. */
+export function currentSourceKind(): MediaSourceKind | null {
+  return currentId === null ? null : (runtimes.get(currentId)?.profile.kind ?? null)
+}
+
 export async function disposeMediaSources(): Promise<void> {
   stopRetry()
   await Promise.all([...runtimes.keys()].map((id) => disconnectSource(id)))

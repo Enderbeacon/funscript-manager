@@ -631,6 +631,18 @@
         "launched": "已启动 MultiFunPlayer,去它的插件面板看有没有编译报错。",
         "still_running": "MultiFunPlayer 没有退出,可能在等你确认保存。请自己关掉再启动。",
         "unavailable": "请先在上面的路径里指定 MultiFunPlayer 的位置。"
+      },
+      "ofs": {
+        "title": "内置播放器接入 (OFS)",
+        "hint": "在 MultiFunPlayer 中添加 OFS 媒体源、填入此地址并开启自动连接。",
+        "port": "端口",
+        "status": {
+          "connected": "已连接",
+          "listening": "等待连接",
+          "off": "未启用（当前为外部播放器）",
+          "portInUse": "端口已被占用",
+          "failed": "启动失败"
+        }
       }
     },
     "autoDetectHint": "MultiFunPlayer 开着时,自动检测能直接找到它,便携版放哪都行。",

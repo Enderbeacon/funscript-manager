@@ -14,6 +14,7 @@ import {
   InternalPlayerReportSchema,
   MediaSourceCapabilitiesSchema,
   MediaSourceStatusSchema,
+  MfpOfsStatusSchema,
   StreamRouteSchema,
   SubtitleCueSchema,
   SubtitleTrackSchema,
@@ -1234,13 +1235,18 @@ export const ipcContract = {
     output: z.array(z.object({ libraryId: z.uuid(), name: z.string(), path: z.string() }))
   },
   'playback:mfpPluginStatus': {
-    /** Path B: is the ManagerBridge plugin loaded and reachable? */
+    /** Is the ManagerBridge plugin loaded and reachable? */
     input: z.void(),
     output: z.object({
       installed: z.boolean(),
       reachable: z.boolean(),
       version: z.string().nullable()
     })
+  },
+  'playback:mfpOfsStatus': {
+    /** Built-in video player OFS WebSocket bridge for MultiFunPlayer. */
+    input: z.void(),
+    output: MfpOfsStatusSchema
   },
   'playback:restartMfp': {
     /** Close + relaunch MFP so it recompiles a freshly installed plugin. */
@@ -1757,6 +1763,8 @@ export const ipcEvents = {
     /** Null off the MFP route: not part of this setup, so not reported on. */
     mfp: z.enum(['running', 'off']).nullable()
   }),
+  /** Built-in video player OFS bridge state for MultiFunPlayer. */
+  'event:mfp-ofs-status': MfpOfsStatusSchema,
   /** The player list: connection state, and what each one is playing. */
   'event:playback-sources': z.array(MediaSourceStatusSchema),
   /** What the built-in picture should be showing; the surface matches it. */

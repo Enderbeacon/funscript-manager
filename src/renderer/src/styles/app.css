@@ -1722,7 +1722,40 @@ textarea:disabled { opacity: 0.55; cursor: default; }
 .mfp-plugin-status { font-size: 12px; }
 .mfp-plugin-status.ok { color: var(--success); }
 .mfp-plugin-status.warn { color: var(--accent); }
+.mfp-plugin-status.err { color: var(--danger); }
 .mfp-plugin-status.off { color: var(--text-tertiary); }
+
+.mfp-ofs {
+  margin-top: 0.75rem;
+  border-top: 0.5px solid var(--border-tertiary);
+  padding-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.mfp-ofs-head {
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.mfp-ofs-row {
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.mfp-ofs-port {
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.mfp-ofs-port-input {
+  width: 5.5rem;
+}
 
 .mfp-install-error {
   color: var(--danger);

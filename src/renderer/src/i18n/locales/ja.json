@@ -369,6 +369,18 @@
         "launched": "MultiFunPlayer を起動しました。プラグインパネルでコンパイルエラーを確認してください。",
         "still_running": "MultiFunPlayer が終了しませんでした。保存の確認待ちかもしれません。手動で閉じてから起動してください。",
         "unavailable": "先に上のパスで MultiFunPlayer の場所を指定してください。"
+      },
+      "ofs": {
+        "title": "内蔵プレーヤー連携 (OFS)",
+        "hint": "MultiFunPlayer で OFS メディアソースを追加し、このアドレスを設定して自動接続を有効にしてください。",
+        "port": "ポート",
+        "status": {
+          "connected": "接続済み",
+          "listening": "接続待ち",
+          "off": "停止中（外部プレーヤーを選択中）",
+          "portInUse": "ポートが使用中です",
+          "failed": "開始できませんでした"
+        }
       }
     },
     "autoDetectHint": "MultiFunPlayer が起動中なら、ポータブル版でも自動検出できます。",

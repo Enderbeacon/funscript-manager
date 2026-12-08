@@ -637,6 +637,18 @@
         "launched": "MultiFunPlayer started; check its plugin panel for compile errors.",
         "still_running": "MultiFunPlayer did not close — it may be asking to save something. Close it yourself, then start it again.",
         "unavailable": "Set MultiFunPlayer's location in the paths above first."
+      },
+      "ofs": {
+        "title": "Built-in player sync (OFS)",
+        "hint": "Add the OFS media source in MultiFunPlayer, enter this address, and enable Auto-connect.",
+        "port": "Port",
+        "status": {
+          "connected": "Connected",
+          "listening": "Waiting for MultiFunPlayer",
+          "off": "Inactive (external player selected)",
+          "portInUse": "Port in use",
+          "failed": "Could not start"
+        }
       }
     },
     "autoDetectHint": "Auto-detect finds a running MultiFunPlayer wherever it lives, including portable copies.",

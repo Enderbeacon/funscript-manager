@@ -209,3 +209,17 @@ export const VrFormatPatchSchema = z.object({
 })
 
 export type VrFormatPatch = z.infer<typeof VrFormatPatchSchema>
+
+/**
+ * State of the loopback WebSocket server that exposes the built-in video
+ * player to MultiFunPlayer through MFP's OFS media source.
+ */
+export const MfpOfsStatusSchema = z.object({
+  state: z.enum(['off', 'listening', 'connected', 'error']),
+  port: z.number().int().min(1024).max(65535),
+  url: z.string(),
+  clients: z.number().int().nonnegative(),
+  error: z.enum(['port_in_use', 'listen_failed']).nullable()
+})
+
+export type MfpOfsStatus = z.infer<typeof MfpOfsStatusSchema>
